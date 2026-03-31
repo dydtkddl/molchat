@@ -1,0 +1,99 @@
+/* ═══════════════════════════════════════════════
+   Chemistry-specific styles for MolChat
+   ═══════════════════════════════════════════════ */
+
+/* Periodic table element colors */
+.element-H  { color: #ffffff; }
+.element-C  { color: #909090; }
+.element-N  { color: #3050f8; }
+.element-O  { color: #ff0d0d; }
+.element-F  { color: #90e050; }
+.element-S  { color: #ffff30; }
+.element-Cl { color: #1ff01f; }
+.element-Br { color: #a62929; }
+.element-P  { color: #ff8000; }
+.element-Fe { color: #e06633; }
+
+/* 3Dmol.js viewer container overrides */
+.mol-viewer-container {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+
+.mol-viewer-container canvas {
+  border-radius: inherit;
+}
+
+/* Property badge pill (used in molecule cards) */
+.prop-badge {
+  @apply inline-flex items-center gap-1 rounded-full bg-surface-800/60 px-2.5 py-0.5 text-2xs font-medium text-surface-300 ring-1 ring-surface-700/40;
+}
+
+.prop-badge--positive {
+  @apply bg-green-500/10 text-green-400 ring-green-500/20;
+}
+
+.prop-badge--negative {
+  @apply bg-red-500/10 text-red-400 ring-red-500/20;
+}
+
+.prop-badge--warning {
+  @apply bg-amber-500/10 text-amber-400 ring-amber-500/20;
+}
+
+/* Lipinski violation indicators */
+.lipinski-pass {
+  @apply text-green-400;
+}
+
+.lipinski-fail {
+  @apply text-red-400;
+}
+
+/* Molecular formula subscript style */
+.mol-formula sub {
+  font-size: 0.7em;
+  vertical-align: sub;
+  line-height: 0;
+}
+
+/* Energy diagram gradient bar */
+.energy-bar {
+  background: linear-gradient(
+    90deg,
+    #07c3ad 0%,    /* HOMO – teal */
+    #132757 50%,   /* gap – dark */
+    #338bff 100%   /* LUMO – blue */
+  );
+  border-radius: 4px;
+  height: 8px;
+}
+
+/* Confidence indicator arc */
+.confidence-ring {
+  stroke-dasharray: 100;
+  transition: stroke-dashoffset 0.5s ease-out;
+}
+
+/* Hazard label colors (GHS) */
+.ghs-flammable  { color: #ff4444; }
+.ghs-toxic      { color: #ff6600; }
+.ghs-corrosive  { color: #cc00cc; }
+.ghs-oxidizer   { color: #ffcc00; }
+.ghs-health     { color: #ff8888; }
+.ghs-environment{ color: #44aaff; }
+
+/* Animated molecule rotation hint */
+@keyframes rotateHint {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(8deg); }
+  75% { transform: rotate(-8deg); }
+  100% { transform: rotate(0deg); }
+}
+
+.rotate-hint {
+  animation: rotateHint 2s ease-in-out 1;
+}

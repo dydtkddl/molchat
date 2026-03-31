@@ -1,0 +1,684 @@
+"use client";
+import { useState, useRef, useEffect, useCallback } from "react";
+import { Send, Loader2, Beaker, Atom, ExternalLink, Layers } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import Script from "next/script";
+import Header from "@/components/common/Header";
+import { api } from "@/lib/api";
+import { SIDEBAR_EVENTS } from "@/components/chat/ChatSidebar";
+import MoleculePanel from "@/components/chat/MoleculePanel";
+import MoleculeCardFull from "@/components/molecule/MoleculeCardFull";
+import type { MoleculeCardData } from "@/types/moleculeCard";
+
+/* ── Types ── */
+interface Message {
+  id?: string;
+  role: "user" | "assistant";
+  content: string;
+  elapsed?: number;
+  molecules?: MolRef[];
+  moleculeCard?: MoleculeCardData;
+  moleculeCards?: MoleculeCardData[];
+  cardsLoading?: number;  // how many cards still loading
+  cardLoading?: boolean;
+  cardQuery?: string;
+  cardError?: string;
+  timestamp?: string;
+}
+interface MolRef {
+  name: string;
+  cid?: number;
+  smiles?: string;
+  id?: string;
+  familiar_name?: string;
+  professional_name?: string;
+}
+
+const PROMPTS = [
+  "What is the structure of caffeine?",
+  "Compare aspirin and ibuprofen",
+  "카페인의 분자 구조를 알려줘",
+  "Explain the properties of ethanol",
+];
+
+/* ── Markdown Components ── */
+const mdComponents = {
+  table: (props: any) => (
+    <div className="my-3 overflow-x-auto rounded-lg border border-navy-200 -mx-1">
+      <table className="min-w-full text-xs" {...props} />
+    </div>
+  ),
+  thead: (props: any) => <thead className="bg-navy-50 text-navy-700" {...props} />,
+  th: (props: any) => (
+    <th className="px-2 sm:px-3 py-1.5 sm:py-2 text-left font-semibold border-b border-navy-200 text-[11px] sm:text-xs" {...props} />
+  ),
+  td: (props: any) => <td className="px-2 sm:px-3 py-1.5 sm:py-2 border-b border-navy-100 text-[11px] sm:text-xs" {...props} />,
+  code: ({ node, inline, className, children, ...props }: any) => {
+    const isBlock = !inline && (className || String(children).includes("\n"));
+    if (isBlock) {
+      return (
+        <div className="my-2 overflow-x-auto rounded-lg bg-navy-900 p-2 sm:p-3 text-xs -mx-1">
+          <pre className="m-0"><code className={`text-green-300 font-mono ${className || ""}`} {...props}>
+            {children}
+          </code></pre>
+        </div>
+      );
+    }
+    return (
+      <code className="rounded bg-navy-100 px-1 py-0.5 text-[11px] sm:text-xs font-mono text-navy-800 break-all" {...props}>
+        {children}
+      </code>
+    );
+  },
+  ul: (props: any) => <ul className="my-1 ml-3 sm:ml-4 list-disc space-y-0.5" {...props} />,
+  ol: (props: any) => <ol className="my-1 ml-3 sm:ml-4 list-decimal space-y-0.5" {...props} />,
+  li: (props: any) => <li className="text-xs sm:text-sm leading-relaxed" {...props} />,
+  h1: (props: any) => <h1 className="text-base sm:text-lg font-bold mt-3 mb-1 text-navy-900" {...props} />,
+  h2: (props: any) => <h2 className="text-sm sm:text-base font-bold mt-3 mb-1 text-navy-900" {...props} />,
+  h3: (props: any) => <h3 className="text-xs sm:text-sm font-bold mt-2 mb-1 text-navy-800" {...props} />,
+  p: ({ node, children, ...props }: any) => {
+    const hasBlock = node?.children?.some((c: any) =>
+      c.tagName === "div" || c.tagName === "pre" || c.tagName === "img"
+    );
+    if (hasBlock) return <div className="text-xs sm:text-sm leading-relaxed mb-2" {...props}>{children}</div>;
+    return <p className="text-xs sm:text-sm leading-relaxed mb-2" {...props}>{children}</p>;
+  },
+  strong: (props: any) => <strong className="font-semibold text-navy-900" {...props} />,
+  a: (props: any) => (
+    <a className="text-blue-600 underline hover:text-blue-800 break-all" target="_blank" rel="noopener" {...props} />
+  ),
+  blockquote: (props: any) => (
+    <blockquote className="border-l-3 border-navy-300 pl-3 italic text-navy-600 my-2" {...props} />
+  ),
+  hr: () => <hr className="my-3 border-navy-200" />,
+};
+
+/* ── Molecule Mini Chip ── */
+function MoleculeChip({ mol }: { mol: MolRef }) {
+  const [loading, setLoading] = useState(false);
+
+  const handleClick = async () => {
+    if (mol.id) { window.open(`/molecule/${mol.id}`, "_blank"); return; }
+    if (mol.name) {
+      setLoading(true);
+      try {
+        const res = await api.searchMolecules(mol.name, 1);
+        if (res.results?.[0]?.id) window.open(`/molecule/${res.results[0].id}`, "_blank");
+      } catch {}
+      setLoading(false);
+    }
+  };
+
+  return (
+    <button
+      onClick={handleClick}
+      className="inline-flex items-center gap-1 sm:gap-1.5 rounded-lg border border-cyan-200 bg-cyan-50
+                 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-xs font-medium text-cyan-800
+                 hover:bg-cyan-100 hover:border-cyan-300 transition-all cursor-pointer group
+                 active:scale-95"
+    >
+      <Atom size={12} className="text-cyan-600 group-hover:rotate-180 transition-transform duration-500" />
+      <span className="truncate max-w-[120px] sm:max-w-none">{mol.familiar_name || mol.name}</span>
+      {mol.cid && <span className="text-cyan-500 text-[9px] sm:text-[10px] hidden sm:inline">CID:{mol.cid}</span>}
+      {loading ? (
+        <Loader2 size={10} className="animate-spin text-cyan-500" />
+      ) : (
+        <ExternalLink size={10} className="text-cyan-400 opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block" />
+      )}
+    </button>
+  );
+}
+
+/* ── Extract molecules from text (for history) ── */
+function extractMoleculesFromText(text: string): MolRef[] {
+  const mols: MolRef[] = [];
+  const seen = new Set<string>();
+
+  const NOT_MOL = new Set([
+    "에너지","증후군","음료","드링크","식품","건강","치료","질환",
+    "효과","부작용","복용","처방","약물","성분","종류","기능","작용",
+    "특징","결론","비교","차이","주의","목적","방식","경로","용도",
+    "초콜릿","커피","녹차","홍차","콜라","코코아","탄산음료","차나무",
+    "소염진통제","해열진통제","진통제","제산제","소포제","소화제",
+    "비타민","아미노산","효소","촉진제","제거제","항생제","항혈전제",
+    "배설","흡수","분포","대사","배출","축적","전달","합성","저해",
+    "사이클로옥시게나제","프로스타글란딘","혈소판","라이","위궤양",
+    "중추신경계","말초신경","세포막","생체막","수용체","리간드",
+    "응집","억제","활성화","조절","신호","반응","경구","투여",
+    "해열","진통","소염","항혈전","방향족","지용성",
+    "smiles","iupac","분자식","nsaid","nsaids",
+    "hba","hbd","qed","tpsa","logp","mw","xlogp","psa",
+    "adme","ic50","ec50","ld50","ki","kd","vd",
+    "cyclooxygenase","prostaglandin","cox","cox-1","cox-2",
+    "analgesic","antipyretic","anti-inflammatory",
+    "enzyme","receptor","ligand","substrate","inhibitor",
+    "pharmacokinetics","pharmacodynamics","bioavailability",
+    "lipinski","drug-likeness","druglikeness",
+    "topological","polar","surface","area","molecular","weight",
+    "hydrogen","bond","donor","acceptor","rotatable","aromatic",
+  ]);
+
+  function add(fam: string, pro: string, cidNum?: number) {
+    fam = fam.trim().replace(/\*/g, "").trim();
+    pro = pro.trim().replace(/\*/g, "").trim();
+    if (!fam || fam.length < 2 || fam.length > 60) return;
+    if (/^CID[:\s\-]*\d+$/i.test(fam) || /^CID[:\s\-]*\d+$/i.test(pro)) return;
+    if (!pro) pro = fam;
+    const fl = fam.toLowerCase();
+    const pl = pro.toLowerCase();
+    if (NOT_MOL.has(fl) || NOT_MOL.has(fam)) return;
+    if (seen.has(fl) || seen.has(pl)) return;
+    seen.add(fl);
+    if (pl !== fl) seen.add(pl);
+    mols.push({ name: pro, familiar_name: fam, professional_name: pro, ...(cidNum ? { cid: cidNum } : {}) });
+  }
+
+  
+  // --- CID pattern extraction (patch_cid_bug) ---
+  const pCid = /(?:PubChem\s+)?CID[:\s\-]*(\d{2,})/gi;
+  while ((m = pCid.exec(text)) !== null) {
+    const _cidVal = Number(m[1]);
+    if (_cidVal > 0 && !seen.has("cid:" + _cidVal)) {
+      seen.add("cid:" + _cidVal);
+      mols.push({ name: "CID " + _cidVal, familiar_name: "CID " + _cidVal, professional_name: "CID " + _cidVal, cid: _cidVal });
+    }
+  }
+  // --- end CID pattern ---
+
+  const p1 = /\*\*([^*]{2,20})\s*[\(（]([^)）]{2,50})[\)）]\*\*/g;
+  let m: RegExpExecArray | null;
+  while ((m = p1.exec(text)) !== null) {
+    const n1 = m[1].trim();
+    let n2 = m[2].trim();
+    if (n2.includes(",")) { const first = n2.split(",")[0].trim(); n2 = first.length >= 3 ? first : n2; }
+    const kr1 = /[가-힣]/.test(n1), kr2 = /[가-힣]/.test(n2);
+    if (kr1 && !kr2) add(n1, n2);
+    else if (kr2 && !kr1) add(n2, n1);
+    else add(n1, n2);
+  }
+
+  const p2 = /\*\*([가-힣]{2,10})\*\*\s*\(\s*\*\*([A-Za-z][A-Za-z\s\-]+?)\*\*/g;
+  while ((m = p2.exec(text)) !== null) add(m[1], m[2]);
+
+  const p3 = /([가-힣]{2,10})\s*[\(（]\s*([A-Za-z][A-Za-z\s\-]{2,40}?)\s*[\)）]/g;
+  while ((m = p3.exec(text)) !== null) {
+    let n2 = m[2].trim();
+    if (n2.includes(",")) { const first = n2.split(",")[0].trim(); n2 = first.length >= 3 ? first : n2; }
+    add(m[1], n2);
+  }
+
+  const p4 = /\*\*([A-Z][a-z]+(?:ine|ide|ate|one|cin|lin|rol|fen|xin|pin|nil|zol|mab|nib|vir|rin|min|pam|mide|done|zole)e?)\*\*/g;
+  while ((m = p4.exec(text)) !== null) add(m[1], m[1]);
+
+  return mols.slice(0, 10);
+}
+
+
+/* ─── Multi-card Carousel ─── */
+function CardCarousel({ cards, onMoleculeClick }: { cards: MoleculeCardData[]; onMoleculeClick?: (cid: number) => void }) {
+  const [idx, setIdx] = React.useState(0);
+  const total = cards.length;
+  const hasPrev = idx > 0;
+  const hasNext = idx < total - 1;
+
+  return (
+    <div className="relative">
+      {/* Left arrow */}
+      {hasPrev && (
+        <button
+          onClick={() => setIdx((i) => Math.max(0, i - 1))}
+          className="absolute left-0 top-1/2 -translate-y-1/2 -translate-x-3 z-10 w-8 h-8 rounded-full bg-white/90 border border-navy-200 shadow-md flex items-center justify-center hover:bg-navy-50 transition-colors"
+          aria-label="이전 분자"
+        >
+          <svg className="w-4 h-4 text-navy-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
+        </button>
+      )}
+
+      {/* Right arrow */}
+      {hasNext && (
+        <button
+          onClick={() => setIdx((i) => Math.min(total - 1, i + 1))}
+          className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-3 z-10 w-8 h-8 rounded-full bg-white/90 border border-navy-200 shadow-md flex items-center justify-center hover:bg-navy-50 transition-colors"
+          aria-label="다음 분자"
+        >
+          <svg className="w-4 h-4 text-navy-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
+        </button>
+      )}
+
+      {/* Card */}
+      <MoleculeCardFull
+        data={cards[idx]}
+        onMoleculeClick={onMoleculeClick}
+      />
+
+      {/* Dot indicators */}
+      {total > 1 && (
+        <div className="flex items-center justify-center gap-1.5 mt-2">
+          {cards.map((c, i) => (
+            <button
+              key={c.cid || i}
+              onClick={() => setIdx(i)}
+              className={`transition-all duration-200 rounded-full ${
+                i === idx
+                  ? "w-6 h-2 bg-navy-500"
+                  : "w-2 h-2 bg-navy-200 hover:bg-navy-300"
+              }`}
+              aria-label={c.name || `분자 ${i + 1}`}
+              title={c.name || `분자 ${i + 1}`}
+            />
+          ))}
+          <span className="ml-2 text-[10px] text-navy-400">{idx + 1} / {total}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function extractAllMolecules(messages: Message[]): MolRef[] {
+  const seen = new Set<string>();
+  const result: MolRef[] = [];
+  for (const msg of messages) {
+    if (msg.molecules) {
+      for (const mol of msg.molecules) {
+        const key = mol.name?.toLowerCase() || mol.smiles || "";
+        if (key && !seen.has(key)) { seen.add(key); result.push(mol); }
+      }
+    }
+  }
+  return result;
+}
+
+/* ── Main Chat Page ── */
+export default function ChatPage() {
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  const allMolecules = extractAllMolecules(messages);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
+
+  const loadHistory = useCallback(async (sid: string) => {
+    setLoadingHistory(true);
+    try {
+      const history = await api.getHistory(sid);
+      const msgs: Message[] = history.map((m) => ({
+        id: m.id,
+        role: m.role as "user" | "assistant",
+        content: m.content,
+        timestamp: m.created_at,
+        molecules: m.role === "assistant" ? extractMoleculesFromText(m.content || "") : undefined,
+      }));
+      setMessages(msgs);
+
+      // Restore molecule card for the LAST assistant message
+      for (let idx = msgs.length - 1; idx >= 0; idx--) {
+        const msg = msgs[idx];
+        if (msg.role !== "assistant") continue;
+        const text = msg.content || "";
+
+        // Build candidate list: CID from text → molecules with CID → user query
+        const candidates: { q?: string; cid?: number }[] = [];
+
+        // 1. CID from text
+        const cidMatch = text.match(/(?:PubChem\s+)?CID[:\s]*[*`]*(\d{2,})/i);
+        if (cidMatch) candidates.push({ cid: Number(cidMatch[1]) });
+
+        // 2. Molecules with CID
+        const mols = msg.molecules || [];
+        for (const mol of mols) {
+          if (mol.cid) candidates.push({ cid: Number(mol.cid), q: mol.professional_name || mol.name });
+        }
+
+        // 3. Molecule names (filtered)
+        const SKIP = new Set(["donor","acceptor","purine","pyrimidine","enzyme","protein","receptor","inhibitor","fiber","water","sugar","syrup"]);
+        for (const mol of mols) {
+          const name = mol.professional_name || mol.name || "";
+          if (name.length >= 3 && !SKIP.has(name.toLowerCase())) {
+            candidates.push({ q: name });
+          }
+        }
+
+        // 4. User query fallback
+        const userQ = msgs.find((m) => m.role === "user")?.content?.trim() || "";
+        if (userQ) {
+          const words = userQ.replace(/[가-힣\s]+/g, " ").trim().split(/\s+/);
+          const eng = words.find((w) => /^[A-Za-z]{3,}/.test(w));
+          if (eng && !SKIP.has(eng.toLowerCase())) candidates.push({ q: eng });
+        }
+
+        if (candidates.length === 0) continue;
+
+        // Try candidates sequentially until one succeeds
+        const restoreIdx = idx;
+        const loadingName = candidates[0]?.q || (candidates[0]?.cid ? `CID ${candidates[0].cid}` : "");
+        setMessages((prev) =>
+          prev.map((m, i) => (i === restoreIdx ? { ...m, cardLoading: true, cardQuery: loadingName } : m))
+        );
+
+        const tryCandidate = async (i: number) => {
+          if (i >= candidates.length) {
+            // All failed — show error
+            setMessages((prev) =>
+              prev.map((m, j) => (j === restoreIdx ? { ...m, cardLoading: false, cardError: "이 대화의 분자 카드를 불러올 수 없습니다" } : m))
+            );
+            return;
+          }
+          try {
+            const cardData = await api.getMoleculeCard(candidates[i]);
+            if (cardData && cardData.cid) {
+              setMessages((prev) =>
+                prev.map((m, j) =>
+                  j === restoreIdx && m.role === "assistant"
+                    ? { ...m, moleculeCard: cardData, cardLoading: false }
+                    : m
+                )
+              );
+            } else {
+              await tryCandidate(i + 1);
+            }
+          } catch {
+            await tryCandidate(i + 1);
+          }
+        };
+        tryCandidate(0);
+        break; // only restore the last one
+      }
+    } catch { setMessages([]); }
+    finally { setLoadingHistory(false); }
+  }, []);
+
+  useEffect(() => {
+    const handleSessionChanged = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      const newSessionId = detail?.sessionId || null;
+      setSessionId(newSessionId);
+      setPanelOpen(false);
+      if (newSessionId) loadHistory(newSessionId);
+      else setMessages([]);
+    };
+    window.addEventListener(SIDEBAR_EVENTS.SESSION_CHANGED, handleSessionChanged as EventListener);
+    return () => window.removeEventListener(SIDEBAR_EVENTS.SESSION_CHANGED, handleSessionChanged as EventListener);
+  }, [loadHistory]);
+
+  const send = async (text?: string) => {
+    const msg = (text || input).trim();
+    if (!msg || loading) return;
+    setInput("");
+    setMessages((prev) => [...prev, { role: "user", content: msg }]);
+    setLoading(true);
+
+    try {
+      const t0 = performance.now();
+      const res = await api.sendMessage(msg, sessionId || undefined);
+      const elapsed = performance.now() - t0;
+
+      const newSessionId = res.session_id;
+      if (!sessionId && newSessionId) {
+        setSessionId(newSessionId);
+        window.dispatchEvent(new CustomEvent(SIDEBAR_EVENTS.SESSION_CREATED, { detail: { sessionId: newSessionId } }));
+      } else {
+        window.dispatchEvent(new CustomEvent(SIDEBAR_EVENTS.REFRESH_SIDEBAR));
+      }
+
+      let content = "No response";
+      if (res?.message?.content && typeof res.message.content === "string") content = res.message.content;
+
+      const molecules: MolRef[] = (res?.molecules_referenced || []).map((m: any) => ({
+        name: m.name || m.canonical_smiles || "Unknown",
+        familiar_name: m.familiar_name || m.name || "Unknown",
+        professional_name: m.professional_name || m.name || "",
+        cid: m.cid, smiles: m.canonical_smiles, id: m.id,
+      }));
+
+      setMessages((prev) => [...prev, { role: "assistant", content, elapsed, molecules }]);
+
+      // Fetch Molecule Card — find the first molecule with a CID, or try the first one      // === Fetch ALL molecule cards in parallel ===
+      if (molecules.length > 0) {
+        const fetchTargets = molecules.filter((m) => m.cid || m.name);
+        if (fetchTargets.length > 0) {
+          // Show loading state with count
+          setMessages((prev) =>
+            prev.map((m, idx) =>
+              idx === prev.length - 1 && m.role === "assistant"
+                ? { ...m, cardLoading: true, cardsLoading: fetchTargets.length, cardQuery: fetchTargets[0]?.name || `CID ${fetchTargets[0]?.cid}` }
+                : m
+            )
+          );
+
+          // Fetch all cards in parallel
+          const cardPromises = fetchTargets.map((mol) =>
+            api.getMoleculeCard({
+              q: mol.cid ? undefined : (mol.professional_name || mol.name),
+              cid: mol.cid ? Number(mol.cid) : undefined,
+            }).catch(() => null)
+          );
+
+          Promise.allSettled(cardPromises).then((results) => {
+            const cards: MoleculeCardData[] = results
+              .map((r) => r.status === "fulfilled" ? r.value : null)
+              .filter((c): c is MoleculeCardData => c !== null && !!c.cid);
+
+            // Deduplicate by CID
+            const seen = new Set<number>();
+            const uniqueCards = cards.filter((c) => {
+              if (seen.has(c.cid!)) return false;
+              seen.add(c.cid!);
+              return true;
+            });
+
+            setMessages((prev) =>
+              prev.map((m, idx) =>
+                idx === prev.length - 1 && m.role === "assistant"
+                  ? {
+                      ...m,
+                      moleculeCard: uniqueCards[0] || undefined,
+                      moleculeCards: uniqueCards.length > 0 ? uniqueCards : undefined,
+                      cardLoading: false,
+                      cardsLoading: 0,
+                    }
+                  : m
+              )
+            );
+          });
+        }
+      }
+    } catch (err: any) {
+      const errMsg = typeof err?.message === "string" ? err.message : "Unknown error";
+      setMessages((prev) => [...prev, { role: "assistant", content: `Error: ${errMsg}` }]);
+    } finally { setLoading(false); }
+  };
+
+  return (
+    <>
+      <Script src="https://3Dmol.org/build/3Dmol-min.js" strategy="lazyOnload" />
+
+      <div className="flex h-full flex-col bg-white">
+        <Header />
+        <div className="flex flex-1 flex-col mx-auto w-full max-w-3xl min-h-0">
+          {/* Messages */}
+          <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 sm:py-6 space-y-3 sm:space-y-4 overscroll-contain">
+            {loadingHistory ? (
+              <div className="flex flex-col items-center justify-center gap-3 py-20">
+                <Loader2 size={24} className="animate-spin text-cyan-500" />
+                <p className="text-sm text-navy-400">대화 기록 불러오는 중...</p>
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-4 sm:gap-6 py-12 sm:py-20">
+                <div className="flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-2xl bg-navy-900">
+                  <Beaker className="text-cyan-400" size={24} />
+                </div>
+                <div className="text-center px-4">
+                  <h2 className="text-lg sm:text-xl font-bold text-navy-900">MolChat AI</h2>
+                  <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm text-navy-500">
+                    분자 구조, 특성, 비교 등 무엇이든 물어보세요.
+                  </p>
+                </div>
+                <div className="grid gap-2 grid-cols-1 sm:grid-cols-2 max-w-lg w-full px-4">
+                  {PROMPTS.map((p) => (
+                    <button
+                      key={p}
+                      onClick={() => send(p)}
+                      className="rounded-lg border border-navy-200 px-3 py-2 sm:py-2.5 text-left text-xs sm:text-sm text-navy-600
+                                 hover:bg-navy-50 hover:border-navy-300 transition-colors active:scale-[0.98]"
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              messages.map((msg, i) => (
+                <div key={msg.id || i} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
+                  <div
+                    className={`max-w-[95%] sm:max-w-[90%] rounded-xl px-3 py-2.5 sm:px-4 sm:py-3 ${
+                      msg.role === "user"
+                        ? "bg-navy-800 text-white rounded-br-md"
+                        : "bg-white text-navy-900 border border-navy-100 rounded-bl-md shadow-sm"
+                    }`}
+                  >
+                    {msg.role === "user" ? (
+                      <p className="text-xs sm:text-sm whitespace-pre-wrap">{msg.content}</p>
+                    ) : (
+                      <div className="prose-sm max-w-none">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+                          {msg.content}
+                        </ReactMarkdown>
+                      </div>
+                    )}
+
+                    {/* Molecule Card Full / Loading / Error */}
+                    {(msg.moleculeCards || msg.moleculeCard || msg.cardLoading || msg.cardError) && (
+                      <div className="mt-3 sm:mt-4">
+                        {(msg.moleculeCards && msg.moleculeCards.length > 1) ? (
+                          <CardCarousel
+                            cards={msg.moleculeCards}
+                            onMoleculeClick={(cid) => {
+                              console.log("Similar molecule clicked:", cid);
+                            }}
+                          />
+                        ) : (msg.moleculeCards?.[0] || msg.moleculeCard) ? (
+                          <MoleculeCardFull
+                            data={msg.moleculeCards?.[0] || msg.moleculeCard}
+                            onMoleculeClick={(cid) => {
+                              console.log("Similar molecule clicked:", cid);
+                            }}
+                          />
+                        ) : msg.cardLoading ? (
+                          <div>
+                            <MoleculeCardFull loading={true} query={msg.cardQuery} />
+                            {(msg.cardsLoading ?? 0) > 1 && (
+                              <p className="text-[10px] text-navy-400 text-center mt-1">
+                                {msg.cardsLoading}개 분자 카드 로딩 중...
+                              </p>
+                            )}
+                          </div>
+                        ) : msg.cardError ? (
+                          <div className="bg-navy-50/50 rounded-xl border border-navy-200/50 p-3 flex items-center gap-2">
+                            <svg className="w-4 h-4 text-navy-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            <span className="text-xs text-navy-500">{msg.cardError}</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+
+                    {/* Referenced Molecules chips (fallback if no card) */}
+                    {!msg.moleculeCards && !msg.moleculeCard && !msg.cardLoading && msg.molecules && msg.molecules.length > 0 && (
+                      <div className="mt-2 sm:mt-3 pt-2 sm:pt-3 border-t border-navy-100">
+                        <p className="text-[9px] sm:text-[10px] font-medium text-navy-400 uppercase tracking-wide mb-1.5 sm:mb-2">
+                          Referenced Molecules
+                        </p>
+                        <div className="flex flex-wrap gap-1 sm:gap-1.5">
+                          {msg.molecules.map((mol, j) => (
+                            <MoleculeChip key={j} mol={mol} />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {msg.elapsed != null && (
+                      <p className="mt-1.5 sm:mt-2 text-[9px] sm:text-[10px] text-navy-400">
+                        {(msg.elapsed / 1000).toFixed(1)}s
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+
+            {loading && (
+              <div className="flex justify-start">
+                <div className="rounded-xl bg-white border border-navy-100 px-3 sm:px-4 py-2.5 sm:py-3 rounded-bl-md shadow-sm">
+                  <div className="flex items-center gap-2">
+                    <Loader2 size={14} className="animate-spin text-cyan-500" />
+                    <span className="text-xs text-navy-400">분석 중...</span>
+                  </div>
+                </div>
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+
+          {/* Input area */}
+          <div className="border-t border-navy-100 px-3 sm:px-4 py-2.5 sm:py-3 bg-white safe-bottom">
+            <form onSubmit={(e) => { e.preventDefault(); send(); }} className="flex gap-1.5 sm:gap-2">
+              <input
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder="분자에 대해 물어보세요..."
+                className="flex-1 rounded-xl border border-navy-200 bg-navy-50 px-3 sm:px-4 py-2.5
+                           text-sm placeholder:text-navy-400 focus:outline-none focus:ring-2
+                           focus:ring-cyan-500/30 focus:border-cyan-400 transition-colors"
+                disabled={loading}
+              />
+
+              {allMolecules.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPanelOpen(true)}
+                  className="relative rounded-xl border border-cyan-300 bg-cyan-50 px-2.5 sm:px-3 py-2.5
+                             text-cyan-700 hover:bg-cyan-100 hover:border-cyan-400 transition-colors
+                             flex items-center gap-1 active:scale-95"
+                  title="구조 확인"
+                >
+                  <Layers size={16} />
+                  <span className="text-xs font-medium hidden sm:inline">구조</span>
+                  <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center
+                                   rounded-full bg-cyan-500 text-[9px] font-bold text-white shadow-sm">
+                    {allMolecules.length}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading || !input.trim()}
+                className="rounded-xl bg-navy-800 px-3 sm:px-4 py-2.5 text-white hover:bg-navy-700
+                           disabled:opacity-40 disabled:cursor-not-allowed transition-colors active:scale-95"
+              >
+                <Send size={16} />
+              </button>
+            </form>
+            {sessionId && (
+              <p className="mt-1 sm:mt-1.5 text-center text-[9px] sm:text-[10px] text-navy-300">
+                세션: {sessionId.slice(0, 8)}...
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <MoleculePanel molecules={allMolecules} open={panelOpen} onClose={() => setPanelOpen(false)} />
+    </>
+  );
+}
